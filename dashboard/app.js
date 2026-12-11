@@ -182,6 +182,7 @@
       else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
       else if (key === 'chains') { av = (a.chains || []).length; bv = (b.chains || []).length; }
+      else if (key === 'readiness') { av = a.readiness; bv = b.readiness; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -346,6 +347,7 @@
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) })
         )),
+        el('td', { class: 'num' }, el('span', { class: 'readiness-badge', text: String(r.readiness) })),
         el('td', null, el('span', { class: 'tag', text: 'no token' }))
       );
       tbody.appendChild(tr);
@@ -362,6 +364,7 @@
             sortHeader('age', 'Age'),
             sortHeader('chains', 'Chains'),
             sortHeader('implied', 'Implied value'),
+            sortHeader('readiness', 'Readiness'),
             el('th', { scope: 'col', text: 'Token' })
           )),
           tbody

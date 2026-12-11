@@ -105,6 +105,7 @@ tbody tr[data-selected="true"] { background: rgba(232, 163, 61, 0.10); }
 .tag.live::before { background: var(--positive); }
 .rank-badge { display: inline-block; min-width: 30px; text-align: center; padding: 2px 6px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); font-family: var(--font-num); font-size: 13px; }
 .rank-badge.top { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
+.readiness-badge { display: inline-block; min-width: 30px; text-align: center; padding: 2px 6px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); font-family: var(--font-num); font-size: 13px; }
 
 .model { margin-top: var(--s4); padding: var(--s5); display: grid; gap: var(--s3); }
 .formula { font-family: var(--font-num); font-size: 13px; line-height: 1.7; color: var(--muted); overflow-wrap: anywhere; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--s3) var(--s4); }
