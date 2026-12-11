@@ -13,13 +13,17 @@
 //   growthMult = 1 + (growth / 100) x GROWTH_WEIGHT
 //   maturity   = 0.75 + min(age_days, 900) / 900 x 0.45   (age_days unknown: 365)
 //   chains     = 1 + min(max(chains - 1, 0), 4) x CHAIN_BONUS
-//   implied    = max(1, round(base x growthMult x maturity x chains))
+//   stability  = 1.00 when tvl_usd >= 1,000,000,000; 0.97 at >= 100,000,000;
+//                0.94 at >= 10,000,000; 0.90 below that
+//   implied    = max(1, round(base x growthMult x maturity x chains x stability))
 //
 // Why these weights: growth is the strongest signal a token is near, so it moves the value most
 // (a protocol doubling in a week is worth far more than one shrinking); age is an "overdue" signal,
 // capped so a very old protocol does not dominate; and a protocol deployed on several chains has
-// more users and more surface for a launch, so each extra chain adds a small boost. No protocol
-// name is ever special-cased: the same function scores every row.
+// more users and more surface for a launch, so each extra chain adds a small boost. Stability is a
+// small discount for thin TVL: a protocol holding only a few million is easier to move and less
+// proven as a venue, so its implied value is trimmed a little, while a billion-dollar book is
+// taken at face value. No protocol name is ever special-cased: the same function scores every row.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -109,6 +113,8 @@ export interface BoardRow {
     growth_multiplier: number;
     maturity_multiplier: number;
     chain_multiplier: number;
+    stability_multiplier: number;
+    readiness: number;
     age_days: number | null;
   };
   farm_steps: string[];
@@ -130,6 +136,8 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   chain_multiplier: number;
+  stability_multiplier: number;
+  readiness: number;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -183,7 +191,7 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 }
 
 /** The four multipliers and the implied value one protocol gets under `model`. */
-export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: ModelConstants): { implied: number; growthPct: number; growthMult: number; maturityMult: number; chainMult: number; age: number | null } {
+export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: ModelConstants): { implied: number; growthPct: number; growthMult: number; maturityMult: number; chainMult: number; stabilityMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
@@ -192,9 +200,36 @@ export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: Mo
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
   const extraChains = Math.min(Math.max(protocol.chains.length - 1, 0), model.chain_bonus_max);
   const chainMult = 1 + extraChains * model.chain_bonus;
+  const stabilityMult = stabilityMultiplier(protocol.tvl_usd);
   const base = protocol.tvl_usd * model.base_multiple;
-  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * chainMult));
-  return { implied, growthPct, growthMult, maturityMult, chainMult, age };
+  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * chainMult * stabilityMult));
+  return { implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, age };
+}
+
+/**
+ * A stability multiplier from the protocol's own TVL: a thin book is discounted a little,
+ * a deep one is taken at face value. The tiers are coarse on purpose, so a small TVL wobble
+ * never flips a rank, and the discount never exceeds ten per cent.
+ */
+export function stabilityMultiplier(tvlUsd: number): number {
+  const tvl = Number.isFinite(tvlUsd) ? tvlUsd : 0;
+  if (tvl >= 1_000_000_000) return 1.0;
+  if (tvl >= 100_000_000) return 0.97;
+  if (tvl >= 10_000_000) return 0.94;
+  return 0.9;
+}
+
+/** A 0..100 readiness score from one protocol's multipliers: how close its launch looks. */
+export function readinessScore(growthMult: number, maturityMult: number, chainMult: number, stabilityMult: number): number {
+  // Each multiplier is rescaled to 0..100 against the range it can take, then weighted:
+  // growth carries the most (a doubling week is the loudest launch signal), maturity next,
+  // then chains and stability. The result is clamped so no input can push it off the scale.
+  const growth = Math.min(100, Math.max(0, ((growthMult - 0.36) / (2.6 - 0.36)) * 100));
+  const maturity = Math.min(100, Math.max(0, ((maturityMult - 0.75) / (1.2 - 0.75)) * 100));
+  const chains = Math.min(100, Math.max(0, ((chainMult - 1) / (1.2 - 1)) * 100));
+  const stability = Math.min(100, Math.max(0, ((stabilityMult - 0.9) / (1.0 - 0.9)) * 100));
+  const score = growth * 0.4 + maturity * 0.3 + chains * 0.15 + stability * 0.15;
+  return Math.round(Math.min(100, Math.max(0, score)));
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -236,8 +271,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   for (const e of early) chosen.set(e.p.slug, e.p);
 
   const scored = [...chosen.values()].map((p) => {
-    const { implied, growthPct, growthMult, maturityMult, chainMult, age } = impliedValue(p, snapshot.as_of, model);
-    return { p, implied, growthPct, growthMult, maturityMult, chainMult, age };
+    const { implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, age } = impliedValue(p, snapshot.as_of, model);
+    const readiness = readinessScore(growthMult, maturityMult, chainMult, stabilityMult);
+    return { p, implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, readiness, age };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -261,6 +297,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       growth_multiplier: round4(s.growthMult),
       maturity_multiplier: round4(s.maturityMult),
       chain_multiplier: round4(s.chainMult),
+      stability_multiplier: round4(s.stabilityMult),
+      readiness: s.readiness,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -417,6 +455,8 @@ export function radarRow(row: BoardRow): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     chain_multiplier: row.model.chain_multiplier,
+    stability_multiplier: row.model.stability_multiplier,
+    readiness: row.model.readiness,
   };
 }
 

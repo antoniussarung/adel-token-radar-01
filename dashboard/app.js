@@ -28,6 +28,21 @@
   }
   // The model in one function: the page recomputes a row from the snapshot figures and checks the
   // number board.json carries, so the page's code and the board's data are visibly the same arithmetic.
+  // Stability is part of it: a thin TVL book is trimmed a little, a deep one at face value.
+  function stabilityOf(tvl) {
+    var t = isFinite(tvl) ? tvl : 0;
+    if (t >= 1e9) return 1.0;
+    if (t >= 1e8) return 0.97;
+    if (t >= 1e7) return 0.94;
+    return 0.9;
+  }
+  function readinessOf(growthMult, maturity, chainMult, stability) {
+    var growth = Math.min(100, Math.max(0, ((growthMult - 0.36) / (2.6 - 0.36)) * 100));
+    var mat = Math.min(100, Math.max(0, ((maturity - 0.75) / (1.2 - 0.75)) * 100));
+    var chains = Math.min(100, Math.max(0, ((chainMult - 1) / (1.2 - 1)) * 100));
+    var stab = Math.min(100, Math.max(0, ((stability - 0.9) / (1.0 - 0.9)) * 100));
+    return Math.round(Math.min(100, Math.max(0, growth * 0.4 + mat * 0.3 + chains * 0.15 + stab * 0.15)));
+  }
   function impliedOf(row, model) {
     var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
     var growthMult = 1 + (growth / 100) * model.growth_weight;
@@ -35,7 +50,8 @@
     var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
     var extra = Math.min(Math.max((row.chains || []).length - 1, 0), model.chain_bonus_max);
     var chainMult = 1 + extra * model.chain_bonus;
-    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * maturity * chainMult));
+    var stability = stabilityOf(row.tvl_usd);
+    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * maturity * chainMult * stability));
   }
 
   function el(tag, attrs) {
@@ -230,8 +246,62 @@
       el('div', { class: 'field' }, el('label', { for: 'category', text: 'Category' }), cat),
       el('div', { class: 'field' }, el('label', { for: 'chain', text: 'Chain' }), ch),
       el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Token status' }), el('div', { class: 'tabs' }, pre, live)),
+      el('button', { class: 'button', type: 'button', text: 'Download CSV', onclick: exportCsv }),
       el('span', { class: 'count', text: state.tab === 'pre-token' ? rows().length + ' rows shown' : DATA.live.length + ' live-token protocols' })
     );
+  }
+
+  /** One CSV cell: quoted when it holds a comma, a quote or a newline, quotes doubled. */
+  function csvCell(value) {
+    if (value === null || value === undefined) return '';
+    var s = String(value);
+    if (/[",\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  /** Download the board as it is shown (current filters and sort) as a CSV file, no network. */
+  function exportCsv() {
+    var list = state.tab === 'pre-token' ? sortedRows(rows()) : DATA.live.slice();
+    var head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'implied_value_usd', 'readiness', 'stability_multiplier'];
+    var lines = [head.join(',')];
+    list.forEach(function (r, i) {
+      var growthMult = 1;
+      var maturity = 1;
+      var chainMult = 1;
+      var stability = 1;
+      var readiness = '';
+      if (state.tab === 'pre-token') {
+        var g = Math.min(DATA.model.growth_cap, Math.max(DATA.model.growth_floor, r.change_7d === null || r.change_7d === undefined ? 0 : r.change_7d));
+        growthMult = 1 + (g / 100) * DATA.model.growth_weight;
+        var age = r.age_days === null || r.age_days === undefined ? DATA.model.unknown_age_days : r.age_days;
+        maturity = DATA.model.maturity_floor + (Math.min(Math.max(age, 0), DATA.model.maturity_days) / DATA.model.maturity_days) * DATA.model.maturity_range;
+        var extra = Math.min(Math.max((r.chains || []).length - 1, 0), DATA.model.chain_bonus_max);
+        chainMult = 1 + extra * DATA.model.chain_bonus;
+        stability = stabilityOf(r.tvl_usd);
+        readiness = readinessOf(growthMult, maturity, chainMult, stability);
+      }
+      lines.push([
+        csvCell(state.tab === 'pre-token' ? r.rank : i + 1),
+        csvCell(r.slug),
+        csvCell(r.name),
+        csvCell(r.category),
+        csvCell((r.chains || []).join(';')),
+        csvCell(r.tvl_usd),
+        csvCell(r.change_7d),
+        csvCell(state.tab === 'pre-token' ? r.implied_value_usd : r.mcap_usd),
+        csvCell(readiness),
+        csvCell(state.tab === 'pre-token' ? stability : '')
+      ].join(','));
+    });
+    var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'adel-radar-' + (state.tab === 'pre-token' ? 'board' : 'live') + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
   function sortHeader(key, label) {

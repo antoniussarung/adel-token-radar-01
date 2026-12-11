@@ -50,6 +50,18 @@ if (issue !== null) {
   process.exit(1);
 }
 
+// --top <n> prints the n most ready protocols (by the model's readiness score) to stdout,
+// so a human can see the launch window without opening the dashboard. It changes nothing on disk.
+const topArg = arg('top', '');
+if (topArg !== '') {
+  const n = Math.max(1, Math.min(50, Number.parseInt(topArg, 10) || 5));
+  const byReadiness = [...board].sort((a, b) => b.model.readiness - a.model.readiness || b.implied_value_usd - a.implied_value_usd);
+  process.stdout.write(`adel radar: top ${n} by readiness (0-100)\n`);
+  for (const r of byReadiness.slice(0, n)) {
+    process.stdout.write(`  ${String(r.model.readiness).padStart(3)}  ${r.name} (${r.slug}) — implied ${r.implied_value_usd.toLocaleString('en-US')}\n`);
+  }
+}
+
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
 writeFileSync(join(out, 'data.js'), dataScript(radar));
