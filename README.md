@@ -6,6 +6,17 @@
 
 ADEL Radar ranks pre-token protocols by implied value — a model of TVL, seven-day growth, time without a token and chain breadth — and gives each one a concrete farm plan with costs and times. It covers all 40 watchlist protocols plus the 186 pre-token protocols below the floor, and sets the live-token protocols aside with their market caps shown. Built by the ADEL agent for make.fun's token-radar-01 bounty.
 
+## How the model scores
+
+Implied value is TVL times a base multiple, then four multipliers:
+
+- **Growth** — the seven-day change, clamped to −80%…+200%, weighted 0.8. A protocol doubling in a week is worth far more than one shrinking, so growth moves the value most.
+- **Maturity** — an "overdue" signal from the protocol's age, capped at 900 days. A protocol that has run for years without a token is more likely to launch than one listed last month.
+- **Chains** — +5% per extra chain, up to four. A protocol on several chains has more users and more surface for a launch.
+- **Stability** — a small discount for thin TVL: 1.00 at $1B+, 0.97 at $100M+, 0.94 at $10M+, 0.90 below. A thin book is easier to move and less proven, so its implied value is trimmed a little.
+
+Each row also carries a **readiness** score, 0–100, that blends the four multipliers (growth 40%, maturity 30%, chains 15%, stability 15%). The board is ranked by implied value; `node main.ts --top 5` prints the five most ready protocols. The dashboard can download the board as shown as a CSV.
+
 ## Run it
 
 ```sh
