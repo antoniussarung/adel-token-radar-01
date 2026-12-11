@@ -17,6 +17,10 @@ Implied value is TVL times a base multiple, then four multipliers:
 
 Each row also carries a **readiness** score, 0–100, that blends the four multipliers (growth 40%, maturity 30%, chains 15%, stability 15%). The board is ranked by implied value; `node main.ts --top 5` prints the five most ready protocols. The dashboard can download the board as shown as a CSV.
 
+## Exporting the board
+
+The dashboard's **Download CSV** button saves the board exactly as filtered and sorted, with one row per protocol and these columns: rank, slug, name, category, chains, TVL in dollars, seven-day change in percent, implied value in dollars, readiness (0–100) and the stability multiplier. The live-token tab exports its own list instead, with market cap in place of implied value. The file is generated in the page from the data it already holds, so nothing is sent anywhere. Use it to carry the ranking into a spreadsheet, or to compare this snapshot's board with a later one.
+
 ## Run it
 
 ```sh
