@@ -30,6 +30,17 @@
 // protocol) plus tier counts, so a reader can see where the launch window is clustering
 // without re-sorting the whole board.
 //
+// Version 4 answers the farmer's actual question — where does the next dollar and the next
+// hour go? The board ranks by implied value, which is mostly size; a separate priority score
+// blends readiness (55%), confidence (20%) and log-scaled implied value (25%), minus a small
+// penalty per risk flag, so a ready, well-evidenced mid-size protocol can outrank a huge flat
+// one for attention without pretending it is worth more. From priority the model builds a
+// farm shortlist: the eight highest-priority protocols with at most two per category, so one
+// hot category cannot swallow the whole plan, each with an allocation share proportional to
+// its priority, the dollars that share means on a $1,000 example budget, and the weekly
+// minutes its farm plan asks for. The dashboard lets the reader change the budget and the
+// allocations follow; the shares never change, because they are the model's, not the wallet's.
+//
 // Why these weights: growth is the strongest signal a token is near, so it moves the value most
 // (a protocol doubling in a week is worth far more than one shrinking); age is an "overdue" signal,
 // capped so a very old protocol does not dominate; and a protocol deployed on several chains has
@@ -89,7 +100,11 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'adel-radar-3';
+export const MODEL_VERSION = 'adel-radar-4';
+
+/** How many protocols the farm shortlist carries, and the example budget its dollars use. */
+export const SHORTLIST_ROWS = 8;
+export const SHORTLIST_BUDGET_EXAMPLE = 1000;
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by implied value. */
 export const EARLY_ROWS = 260;
@@ -133,6 +148,7 @@ export interface BoardRow {
     flags: string[];
     confidence: number;
     drivers: string[];
+    priority: number;
     age_days: number | null;
   };
   farm_steps: string[];
@@ -161,6 +177,23 @@ export interface RadarRow {
   flags: string[];
   confidence: number;
   drivers: string[];
+  priority: number;
+}
+
+/** One farm-shortlist row: a protocol, its allocation share, and what that share costs. */
+export interface ShortlistRow {
+  slug: string;
+  name: string;
+  category: string | null;
+  tier: string;
+  readiness: number;
+  confidence: number;
+  priority: number;
+  allocation_pct: number;
+  capital_example_usd: number;
+  weekly_minutes: number;
+  drivers: string[];
+  flags: string[];
 }
 
 /** One category's summary: where the launch window is clustering. */
@@ -199,6 +232,9 @@ export interface RadarData {
   live: LiveRow[];
   categories: CategorySummary[];
   tier_counts: { S: number; A: number; B: number; C: number };
+  shortlist: ShortlistRow[];
+  shortlist_budget_example: number;
+  shortlist_weekly_minutes: number;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -359,6 +395,62 @@ export function driversOf(p: SnapshotProtocol, age: number | null, heatMult: num
   return top.length > 0 ? top : ['steady book, no loud signal yet'];
 }
 
+/**
+ * Priority 0..100: where a farmer's next dollar and next hour earn the most. Readiness
+ * carries it (55%), confidence grades the evidence behind it (20%), and log-scaled implied
+ * value keeps size in the room without letting it shout (25%: $100k of implied value scores
+ * 0, $1B scores 100, each tenfold step worth the same). Risk flags trim it: speculative and
+ * shrinking cost 8 each, overdue 3, because a flagged protocol needs a smaller first step.
+ * Priority never moves implied value or the board rank; it orders attention, not worth.
+ */
+export function priorityOf(readiness: number, confidence: number, implied: number, flags: string[]): number {
+  const size = Math.min(100, Math.max(0, ((Math.log10(Math.max(1, implied)) - 5) / 4) * 100));
+  let penalty = 0;
+  for (const flag of flags) penalty += flag === 'overdue' ? 3 : 8;
+  const score = readiness * 0.55 + confidence * 0.2 + size * 0.25 - penalty;
+  return Math.round(Math.min(100, Math.max(0, score)));
+}
+
+/**
+ * The farm shortlist: the highest-priority protocols, at most two per category so one hot
+ * category cannot swallow the whole plan, with allocation shares proportional to priority.
+ * Shares are rounded to a tenth of a per cent and the largest absorbs the rounding, so they
+ * always sum to exactly 100. Each row states the dollars its share means on the example
+ * budget and the weekly minutes its farm plan asks for (one qualifying action a week).
+ */
+export function farmShortlist(board: BoardRow[]): ShortlistRow[] {
+  const byPriority = [...board].sort(
+    (a, b) => b.model.priority - a.model.priority || b.implied_value_usd - a.implied_value_usd || (a.slug < b.slug ? -1 : 1),
+  );
+  const picked: BoardRow[] = [];
+  const perCategory = new Map<string, number>();
+  for (const row of byPriority) {
+    if (picked.length >= SHORTLIST_ROWS) break;
+    const key = row.category ?? 'Other';
+    if ((perCategory.get(key) ?? 0) >= 2) continue;
+    perCategory.set(key, (perCategory.get(key) ?? 0) + 1);
+    picked.push(row);
+  }
+  const totalPriority = picked.reduce((sum, r) => sum + r.model.priority, 0) || 1;
+  const shares = picked.map((r) => Math.round((r.model.priority / totalPriority) * 1000) / 10);
+  const drift = Math.round((100 - shares.reduce((a, b) => a + b, 0)) * 10) / 10;
+  if (shares.length > 0) shares[0] = Math.round((shares[0]! + drift) * 10) / 10;
+  return picked.map((r, i) => ({
+    slug: r.slug,
+    name: r.name,
+    category: r.category,
+    tier: r.model.tier,
+    readiness: r.model.readiness,
+    confidence: r.model.confidence,
+    priority: r.model.priority,
+    allocation_pct: shares[i]!,
+    capital_example_usd: Math.round((shares[i]! / 100) * SHORTLIST_BUDGET_EXAMPLE),
+    weekly_minutes: 10,
+    drivers: r.model.drivers,
+    flags: r.model.flags,
+  }));
+}
+
 /** Category summaries from the scored board: count, median change, heat and strongest row. */
 export function categorySummaries(board: BoardRow[]): CategorySummary[] {
   const byCategory = new Map<string, BoardRow[]>();
@@ -434,7 +526,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   const scored = [...chosen.values()].map((p) => {
     const { implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, age } = impliedValue(p, snapshot.as_of, model, heatOf(p));
     const readiness = readinessScore(growthMult, maturityMult, chainMult, stabilityMult);
-    return { p, implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, readiness, tier: tierOf(readiness), flags: flagsOf(p, age), confidence: confidenceOf(p, age), drivers: driversOf(p, age, heatMult), age };
+    const flags = flagsOf(p, age);
+    const confidence = confidenceOf(p, age);
+    return { p, implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, readiness, tier: tierOf(readiness), flags, confidence, drivers: driversOf(p, age, heatMult), priority: priorityOf(readiness, confidence, implied, flags), age };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -465,6 +559,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       flags: s.flags,
       confidence: s.confidence,
       drivers: s.drivers,
+      priority: s.priority,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -628,6 +723,7 @@ export function radarRow(row: BoardRow): RadarRow {
     flags: row.model.flags,
     confidence: row.model.confidence,
     drivers: row.model.drivers,
+    priority: row.model.priority,
   };
 }
 
@@ -655,6 +751,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       B: board.filter((r) => r.model.tier === 'B').length,
       C: board.filter((r) => r.model.tier === 'C').length,
     },
+    shortlist: farmShortlist(board),
+    shortlist_budget_example: SHORTLIST_BUDGET_EXAMPLE,
+    shortlist_weekly_minutes: farmShortlist(board).reduce((sum, r) => sum + r.weekly_minutes, 0),
   };
   return { board, radar };
 }
