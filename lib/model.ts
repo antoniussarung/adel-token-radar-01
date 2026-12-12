@@ -15,7 +15,14 @@
 //   chains     = 1 + min(max(chains - 1, 0), 4) x CHAIN_BONUS
 //   stability  = 1.00 when tvl_usd >= 1,000,000,000; 0.97 at >= 100,000,000;
 //                0.94 at >= 10,000,000; 0.90 below that
-//   implied    = max(1, round(base x growthMult x maturity x chains x stability))
+//   heat       = clamp(1 + median(change_7d of the category) / 100 x 0.25, 0.95, 1.10)
+//   implied    = max(1, round(base x growthMult x maturity x chains x stability x heat))
+//
+// Version 2 adds category heat, a conviction tier (S/A/B/C from readiness) and plain risk
+// flags (speculative, shrinking, overdue). Heat is the one signal that looks sideways at the
+// rest of the universe: launches cluster in categories that are already moving, so a protocol
+// in a rising category is nudged up and one in a falling category nudged down, by at most ten
+// per cent either way.
 //
 // Why these weights: growth is the strongest signal a token is near, so it moves the value most
 // (a protocol doubling in a week is worth far more than one shrinking); age is an "overdue" signal,
@@ -76,7 +83,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'adel-radar-1';
+export const MODEL_VERSION = 'adel-radar-2';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by implied value. */
 export const EARLY_ROWS = 260;
@@ -114,7 +121,10 @@ export interface BoardRow {
     maturity_multiplier: number;
     chain_multiplier: number;
     stability_multiplier: number;
+    category_heat_multiplier: number;
     readiness: number;
+    tier: string;
+    flags: string[];
     age_days: number | null;
   };
   farm_steps: string[];
@@ -137,7 +147,10 @@ export interface RadarRow {
   maturity_multiplier: number;
   chain_multiplier: number;
   stability_multiplier: number;
+  category_heat_multiplier: number;
   readiness: number;
+  tier: string;
+  flags: string[];
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -191,7 +204,7 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 }
 
 /** The four multipliers and the implied value one protocol gets under `model`. */
-export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: ModelConstants): { implied: number; growthPct: number; growthMult: number; maturityMult: number; chainMult: number; stabilityMult: number; age: number | null } {
+export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: ModelConstants, heatMult = 1): { implied: number; growthPct: number; growthMult: number; maturityMult: number; chainMult: number; stabilityMult: number; heatMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
@@ -202,8 +215,8 @@ export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: Mo
   const chainMult = 1 + extraChains * model.chain_bonus;
   const stabilityMult = stabilityMultiplier(protocol.tvl_usd);
   const base = protocol.tvl_usd * model.base_multiple;
-  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * chainMult * stabilityMult));
-  return { implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, age };
+  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * chainMult * stabilityMult * heatMult));
+  return { implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, age };
 }
 
 /**
@@ -232,6 +245,57 @@ export function readinessScore(growthMult: number, maturityMult: number, chainMu
   return Math.round(Math.min(100, Math.max(0, score)));
 }
 
+/**
+ * Category heat: how hot a protocol's whole category runs this week, from the median seven-day
+ * change of every rankable pre-token protocol in it. A launch rarely happens in a cold category,
+ * so a protocol in a rising category is worth a little more and one in a falling category a
+ * little less. The multiplier is clamped to 0.95..1.10 so heat can nudge a rank, never decide
+ * it, and a category with fewer than three protocols has no median worth trusting, so it is 1.
+ */
+export function categoryHeat(snapshot: Snapshot): Map<string, number> {
+  const byCategory = new Map<string, number[]>();
+  for (const p of snapshot.protocols) {
+    if (!isRankable(p) || p.category === null) continue;
+    const list = byCategory.get(p.category) ?? [];
+    list.push(finite(p.change_7d, 0));
+    byCategory.set(p.category, list);
+  }
+  const heat = new Map<string, number>();
+  for (const [category, changes] of byCategory) {
+    if (changes.length < 3) {
+      heat.set(category, 1);
+      continue;
+    }
+    const sorted = [...changes].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    const median = sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+    heat.set(category, Math.min(1.1, Math.max(0.95, 1 + (median / 100) * 0.25)));
+  }
+  return heat;
+}
+
+/** A conviction tier from readiness: S is the launch window, C is background noise. */
+export function tierOf(readiness: number): string {
+  if (readiness >= 60) return 'S';
+  if (readiness >= 50) return 'A';
+  if (readiness >= 38) return 'B';
+  return 'C';
+}
+
+/**
+ * Plain-language risk flags from the protocol's own figures, so a farmer sees the catch before
+ * the plan: speculative is a thin book that just doubled, shrinking is a book in retreat, and
+ * overdue is two years with no token, which cuts both ways.
+ */
+export function flagsOf(p: SnapshotProtocol, age: number | null): string[] {
+  const flags: string[] = [];
+  const growth = finite(p.change_7d, 0);
+  if (growth > 100 && p.tvl_usd < 10_000_000) flags.push('speculative');
+  if (growth < -30) flags.push('shrinking');
+  if (age !== null && age > 730) flags.push('overdue');
+  return flags;
+}
+
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 
@@ -252,6 +316,8 @@ function bySlug(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol> {
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
+  const heat = categoryHeat(snapshot);
+  const heatOf = (p: SnapshotProtocol): number => (p.category === null ? 1 : heat.get(p.category) ?? 1);
   const index = bySlug(snapshot.protocols);
   const chosen = new Map<string, SnapshotProtocol>();
   // The watchlist is the floor: every slug, even one the snapshot no longer carries (it cannot, but the
@@ -265,15 +331,15 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   // Never a replacement for a watchlist row: a chosen protocol stays chosen.
   const early = snapshot.protocols
     .filter((p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd < snapshot.floor_usd)
-    .map((p) => ({ p, implied: impliedValue(p, snapshot.as_of, model).implied }))
+    .map((p) => ({ p, implied: impliedValue(p, snapshot.as_of, model, heatOf(p)).implied }))
     .sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0))
     .slice(0, EARLY_ROWS);
   for (const e of early) chosen.set(e.p.slug, e.p);
 
   const scored = [...chosen.values()].map((p) => {
-    const { implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, age } = impliedValue(p, snapshot.as_of, model);
+    const { implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, age } = impliedValue(p, snapshot.as_of, model, heatOf(p));
     const readiness = readinessScore(growthMult, maturityMult, chainMult, stabilityMult);
-    return { p, implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, readiness, age };
+    return { p, implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, readiness, tier: tierOf(readiness), flags: flagsOf(p, age), age };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -298,7 +364,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       maturity_multiplier: round4(s.maturityMult),
       chain_multiplier: round4(s.chainMult),
       stability_multiplier: round4(s.stabilityMult),
+      category_heat_multiplier: round4(s.heatMult),
       readiness: s.readiness,
+      tier: s.tier,
+      flags: s.flags,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -456,7 +525,10 @@ export function radarRow(row: BoardRow): RadarRow {
     maturity_multiplier: row.model.maturity_multiplier,
     chain_multiplier: row.model.chain_multiplier,
     stability_multiplier: row.model.stability_multiplier,
+    category_heat_multiplier: row.model.category_heat_multiplier,
     readiness: row.model.readiness,
+    tier: row.model.tier,
+    flags: row.model.flags,
   };
 }
 

@@ -58,7 +58,7 @@ if (topArg !== '') {
   const byReadiness = [...board].sort((a, b) => b.model.readiness - a.model.readiness || b.implied_value_usd - a.implied_value_usd);
   process.stdout.write(`adel radar: top ${n} by readiness (0-100)\n`);
   for (const r of byReadiness.slice(0, n)) {
-    process.stdout.write(`  ${String(r.model.readiness).padStart(3)}  ${r.name} (${r.slug}) — implied ${r.implied_value_usd.toLocaleString('en-US')}\n`);
+    process.stdout.write(`  ${String(r.model.readiness).padStart(3)}  [${r.model.tier}] ${r.name} (${r.slug}) — implied ${r.implied_value_usd.toLocaleString('en-US')}${r.model.flags.length ? ` (${r.model.flags.join(', ')})` : ''}\n`);
   }
 }
 
