@@ -24,6 +24,12 @@
 // in a rising category is nudged up and one in a falling category nudged down, by at most ten
 // per cent either way.
 //
+// Version 3 explains itself: every row carries a confidence score (how complete and deep the
+// snapshot record behind the rank is) and its top ranking drivers in plain words, and the
+// dashboard data carries a category summary (count, median seven-day change, heat, strongest
+// protocol) plus tier counts, so a reader can see where the launch window is clustering
+// without re-sorting the whole board.
+//
 // Why these weights: growth is the strongest signal a token is near, so it moves the value most
 // (a protocol doubling in a week is worth far more than one shrinking); age is an "overdue" signal,
 // capped so a very old protocol does not dominate; and a protocol deployed on several chains has
@@ -83,7 +89,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'adel-radar-2';
+export const MODEL_VERSION = 'adel-radar-3';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by implied value. */
 export const EARLY_ROWS = 260;
@@ -125,6 +131,8 @@ export interface BoardRow {
     readiness: number;
     tier: string;
     flags: string[];
+    confidence: number;
+    drivers: string[];
     age_days: number | null;
   };
   farm_steps: string[];
@@ -151,6 +159,18 @@ export interface RadarRow {
   readiness: number;
   tier: string;
   flags: string[];
+  confidence: number;
+  drivers: string[];
+}
+
+/** One category's summary: where the launch window is clustering. */
+export interface CategorySummary {
+  category: string;
+  count: number;
+  median_change_7d: number;
+  heat_multiplier: number;
+  top_slug: string;
+  top_name: string;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -177,6 +197,8 @@ export interface RadarData {
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
+  categories: CategorySummary[];
+  tier_counts: { S: number; A: number; B: number; C: number };
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -296,6 +318,79 @@ export function flagsOf(p: SnapshotProtocol, age: number | null): string[] {
   return flags;
 }
 
+/**
+ * Confidence 0..100: how much trust the snapshot record behind a rank deserves. A complete
+ * record (growth and listing date present), a deep book and several chains each add trust;
+ * a thin, half-recorded protocol is ranked, but the reader is told to hold it loosely.
+ * Confidence never moves the implied value: it grades the evidence, not the protocol.
+ */
+export function confidenceOf(p: SnapshotProtocol, age: number | null): number {
+  let score = 40;
+  if (p.change_7d !== null) score += 20;
+  if (age !== null) score += 15;
+  if (p.tvl_usd >= 100_000_000) score += 15;
+  else if (p.tvl_usd >= 10_000_000) score += 10;
+  else if (p.tvl_usd >= 1_000_000) score += 5;
+  if (p.chains.length >= 3) score += 10;
+  else if (p.chains.length === 2) score += 5;
+  return Math.min(100, score);
+}
+
+/**
+ * The plain-words reasons a row ranks where it does: the strongest signals first, at most
+ * three, each naming the figure behind it. A row with no strong signal says so instead of
+ * inventing one.
+ */
+export function driversOf(p: SnapshotProtocol, age: number | null, heatMult: number): string[] {
+  const drivers: { weight: number; text: string }[] = [];
+  const growth = finite(p.change_7d, 0);
+  if (growth >= 20) drivers.push({ weight: growth, text: `TVL up ${Math.round(growth)}% in seven days` });
+  else if (growth <= -20) drivers.push({ weight: -growth, text: `TVL down ${Math.round(-growth)}% in seven days` });
+  if (age !== null && age >= 730) drivers.push({ weight: 60, text: `${Math.floor(age / 365)} years with no token` });
+  else if (age !== null && age >= 365) drivers.push({ weight: 40, text: 'over a year with no token' });
+  if (p.tvl_usd >= 1_000_000_000) drivers.push({ weight: 55, text: 'billion-dollar book' });
+  else if (p.tvl_usd >= 100_000_000) drivers.push({ weight: 35, text: 'deep TVL book' });
+  if (p.chains.length >= 4) drivers.push({ weight: 30, text: `deployed on ${p.chains.length} chains` });
+  else if (p.chains.length >= 2) drivers.push({ weight: 15, text: `deployed on ${p.chains.length} chains` });
+  if (heatMult >= 1.05 && p.category !== null) drivers.push({ weight: 25, text: `${p.category} category running hot` });
+  else if (heatMult <= 0.97 && p.category !== null) drivers.push({ weight: 20, text: `${p.category} category cooling` });
+  drivers.sort((a, b) => b.weight - a.weight);
+  const top = drivers.slice(0, 3).map((d) => d.text);
+  return top.length > 0 ? top : ['steady book, no loud signal yet'];
+}
+
+/** Category summaries from the scored board: count, median change, heat and strongest row. */
+export function categorySummaries(board: BoardRow[]): CategorySummary[] {
+  const byCategory = new Map<string, BoardRow[]>();
+  for (const row of board) {
+    const key = row.category ?? 'Other';
+    const list = byCategory.get(key) ?? [];
+    list.push(row);
+    byCategory.set(key, list);
+  }
+  const summaries: CategorySummary[] = [];
+  for (const [category, rows] of byCategory) {
+    const changes = rows.map((r) => finite(r.change_7d, 0)).sort((a, b) => a - b);
+    const mid = Math.floor(changes.length / 2);
+    const median = changes.length % 2 === 1 ? changes[mid]! : (changes[mid - 1]! + changes[mid]!) / 2;
+    const top = rows[0]!;
+    summaries.push({
+      category,
+      count: rows.length,
+      median_change_7d: Math.round(median * 10) / 10,
+      heat_multiplier: top.model.category_heat_multiplier,
+      top_slug: top.slug,
+      top_name: top.name,
+    });
+  }
+  // Only categories with enough rows for a median worth reading, hottest median first:
+  // a two-protocol category is an anecdote, not a cluster.
+  return summaries
+    .filter((c) => c.count >= 4)
+    .sort((a, b) => b.median_change_7d - a.median_change_7d || b.count - a.count)
+    .slice(0, 6);
+}
+
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 
@@ -339,7 +434,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   const scored = [...chosen.values()].map((p) => {
     const { implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, age } = impliedValue(p, snapshot.as_of, model, heatOf(p));
     const readiness = readinessScore(growthMult, maturityMult, chainMult, stabilityMult);
-    return { p, implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, readiness, tier: tierOf(readiness), flags: flagsOf(p, age), age };
+    return { p, implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, readiness, tier: tierOf(readiness), flags: flagsOf(p, age), confidence: confidenceOf(p, age), drivers: driversOf(p, age, heatMult), age };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -368,6 +463,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       readiness: s.readiness,
       tier: s.tier,
       flags: s.flags,
+      confidence: s.confidence,
+      drivers: s.drivers,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -529,6 +626,8 @@ export function radarRow(row: BoardRow): RadarRow {
     readiness: row.model.readiness,
     tier: row.model.tier,
     flags: row.model.flags,
+    confidence: row.model.confidence,
+    drivers: row.model.drivers,
   };
 }
 
@@ -549,6 +648,13 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     rows: board.map(radarRow),
     live,
+    categories: categorySummaries(board),
+    tier_counts: {
+      S: board.filter((r) => r.model.tier === 'S').length,
+      A: board.filter((r) => r.model.tier === 'A').length,
+      B: board.filter((r) => r.model.tier === 'B').length,
+      C: board.filter((r) => r.model.tier === 'C').length,
+    },
   };
   return { board, radar };
 }
