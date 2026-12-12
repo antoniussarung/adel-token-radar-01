@@ -227,6 +227,29 @@
     );
   }
 
+  function insights() {
+    var tiers = DATA.tier_counts || { S: 0, A: 0, B: 0, C: 0 };
+    var cats = DATA.categories || [];
+    return el('section', { class: 'panel insights' },
+      el('div', { class: 'insights-head' },
+        el('h2', { text: 'Where the launch window is clustering' }),
+        el('span', { class: 'sub', text: 'Tier S: ' + tiers.S + ' · A: ' + tiers.A + ' · B: ' + tiers.B + ' · C: ' + tiers.C + ' — click a category to filter the board.' })
+      ),
+      el('div', { class: 'cat-chips' }, cats.map(function (c) {
+        return el('button', {
+          class: 'cat-chip' + (state.category === c.category ? ' active' : ''),
+          type: 'button',
+          title: 'Filter the board to ' + c.category,
+          onclick: function () { state.category = state.category === c.category ? 'all' : c.category; writeHash(); render(); }
+        },
+          el('b', { text: c.category }),
+          el('span', { text: c.count + ' protocols · median ' + fmtPct(c.median_change_7d) + ' · heat x' + c.heat_multiplier }),
+          el('span', { class: 'sub', text: 'strongest: ' + c.top_name })
+        );
+      }))
+    );
+  }
+
   function controls() {
     var categories = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }))).sort();
     var chains = Array.from(new Set(DATA.rows.flatMap(function (r) { return r.chains || []; }))).sort();
@@ -271,7 +294,7 @@
   /** Download the board as it is shown (current filters and sort) as a CSV file, no network. */
   function exportCsv() {
     var list = state.tab === 'pre-token' ? sortedRows(rows()) : DATA.live.slice();
-    var head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'implied_value_usd', 'readiness', 'tier', 'flags', 'stability_multiplier', 'category_heat_multiplier'];
+    var head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'implied_value_usd', 'readiness', 'tier', 'flags', 'confidence', 'drivers', 'stability_multiplier', 'category_heat_multiplier'];
     var lines = [head.join(',')];
     list.forEach(function (r, i) {
       var growthMult = 1;
@@ -301,6 +324,8 @@
         csvCell(readiness),
         csvCell(state.tab === 'pre-token' ? r.tier : ''),
         csvCell(state.tab === 'pre-token' ? (r.flags || []).join(';') : ''),
+        csvCell(state.tab === 'pre-token' ? r.confidence : ''),
+        csvCell(state.tab === 'pre-token' ? (r.drivers || []).join('; ') : ''),
         csvCell(state.tab === 'pre-token' ? stability : ''),
         csvCell(state.tab === 'pre-token' ? r.category_heat_multiplier : '')
       ].join(','));
@@ -358,7 +383,7 @@
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) })
         )),
-        el('td', { class: 'num' }, el('span', { class: 'tier-badge tier-' + (r.tier || 'C').toLowerCase(), text: r.tier || 'C' }), ' ', el('span', { class: 'readiness-badge', text: String(r.readiness) })),
+        el('td', { class: 'num' }, el('span', { class: 'tier-badge tier-' + (r.tier || 'C').toLowerCase(), text: r.tier || 'C' }), ' ', el('span', { class: 'readiness-badge', text: String(r.readiness) }), el('span', { class: 'sub conf', text: 'conf ' + r.confidence })),
         el('td', null, el('span', { class: 'tag', text: 'no token' }), (r.flags || []).map(function (f) { return el('span', { class: 'tag flag flag-' + f, text: f }); }))
       );
       tbody.appendChild(tr);
@@ -416,7 +441,7 @@
         el('b', { text: 'implied' }),
         ' = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + min(chains - 1, ' + m.chain_bonus_max + ') x ' + m.chain_bonus + ') x stability x category heat )'
       ),
-      el('p', { class: 'sub', text: 'Growth moves the value most: a protocol doubling in a week is worth far more than one shrinking. Age is an "overdue" signal, capped so a very old protocol does not dominate. Each extra chain adds a small boost, because a multi-chain protocol has more users and more surface for a launch. Category heat looks sideways at the universe: the median seven-day change of the whole category nudges the value by at most ten per cent, because launches cluster where money is already moving. Readiness becomes a conviction tier, S for the launch window down to C for background noise, and risk flags name the catch in plain words: speculative, shrinking, overdue. The early radar is every pre-token protocol below the watchlist floor, picked by implied value, and the live-token protocols are set aside with their market caps shown.' })
+      el('p', { class: 'sub', text: 'Growth moves the value most: a protocol doubling in a week is worth far more than one shrinking. Age is an "overdue" signal, capped so a very old protocol does not dominate. Each extra chain adds a small boost, because a multi-chain protocol has more users and more surface for a launch. Category heat looks sideways at the universe: the median seven-day change of the whole category nudges the value by at most ten per cent, because launches cluster where money is already moving. Readiness becomes a conviction tier, S for the launch window down to C for background noise, and risk flags name the catch in plain words: speculative, shrinking, overdue. Every row also carries a confidence score, how complete and deep the snapshot record behind its rank is, and its top ranking drivers in plain words, so a rank can be questioned instead of merely read. The category strip above the board shows where the launch window is clustering: each category with its protocol count, median seven-day change, heat and strongest protocol. The early radar is every pre-token protocol below the watchlist floor, picked by implied value, and the live-token protocols are set aside with their market caps shown.' })
     );
   }
 
@@ -459,9 +484,15 @@
         el('div', null, el('span', { text: 'Readiness (0-100)' }), el('b', { class: 'num', text: String(row.readiness) })),
         el('div', null, el('span', { text: 'Conviction tier' }), el('b', { class: 'num', text: row.tier || 'C' })),
         el('div', null, el('span', { text: 'Risk flags' }), el('b', { text: (row.flags && row.flags.length ? row.flags.join(', ') : 'none') })),
+        el('div', null, el('span', { text: 'Confidence (0-100)' }), el('b', { class: 'num', text: String(row.confidence) })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
-      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
+      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (Math.abs(recomputed - row.implied_value_usd) <= Math.max(2, row.implied_value_usd * 0.001) ? ', the same number board.json carries (within multiplier rounding).' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
+    ));
+    drawer.appendChild(el('section', { class: 'drawer-section' },
+      el('h3', { text: 'Why it ranks here' }),
+      el('ul', { class: 'drivers' }, (row.drivers || []).map(function (d) { return el('li', { text: d }); })),
+      el('p', { class: 'sub', text: 'Confidence ' + row.confidence + '/100 grades the evidence behind this rank (a complete record, a deep book, several chains), never the protocol itself.' })
     ));
     drawer.appendChild(el('section', { class: 'drawer-section' },
       el('h3', { text: 'Farm plan' }),
@@ -481,6 +512,7 @@
     var shell = el('div', { class: 'shell' });
     shell.appendChild(header());
     shell.appendChild(hero());
+    if (state.tab === 'pre-token') shell.appendChild(insights());
     shell.appendChild(controls());
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
     if (state.tab === 'pre-token') shell.appendChild(modelPanel());
