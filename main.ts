@@ -58,8 +58,21 @@ if (topArg !== '') {
   const byReadiness = [...board].sort((a, b) => b.model.readiness - a.model.readiness || b.implied_value_usd - a.implied_value_usd);
   process.stdout.write(`adel radar: top ${n} by readiness (0-100)\n`);
   for (const r of byReadiness.slice(0, n)) {
-    process.stdout.write(`  ${String(r.model.readiness).padStart(3)}  [${r.model.tier}] ${r.name} (${r.slug}) — implied ${r.implied_value_usd.toLocaleString('en-US')}, confidence ${r.model.confidence}: ${r.model.drivers.join('; ')}${r.model.flags.length ? ` (${r.model.flags.join(', ')})` : ''}\n`);
+    process.stdout.write(`  ${String(r.model.readiness).padStart(3)}  [${r.model.tier}] ${r.name} (${r.slug}) — implied ${r.implied_value_usd.toLocaleString('en-US')}, confidence ${r.model.confidence}, priority ${r.model.priority}: ${r.model.drivers.join('; ')}${r.model.flags.length ? ` (${r.model.flags.join(', ')})` : ''}\n`);
   }
+}
+
+// --shortlist [budget] prints the farm shortlist: the eight highest-priority protocols, at
+// most two per category, with allocation shares and the dollars they mean on the budget
+// (default the model's $1,000 example). It changes nothing on disk.
+const shortlistArg = arg('shortlist', '');
+if (process.argv.some((a) => a === '--shortlist' || a.startsWith('--shortlist='))) {
+  const budget = Math.max(0, Number.parseFloat(shortlistArg) || radar.shortlist_budget_example);
+  process.stdout.write(`adel radar: farm shortlist on a $${budget.toLocaleString('en-US')} budget (about ${radar.shortlist_weekly_minutes} minutes a week)\n`);
+  radar.shortlist.forEach((r, i) => {
+    const dollars = Math.round((r.allocation_pct / 100) * budget);
+    process.stdout.write(`  ${i + 1}. [${r.tier}] ${r.name} (${r.slug}) — priority ${r.priority}, ${r.allocation_pct}% = $${dollars.toLocaleString('en-US')}, ${r.weekly_minutes} min/week: ${r.drivers.join('; ')}${r.flags.length ? ` (${r.flags.join(', ')})` : ''}\n`);
+  });
 }
 
 mkdirSync(out, { recursive: true });
