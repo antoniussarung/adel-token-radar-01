@@ -186,3 +186,9 @@ tbody tr[data-selected="true"] { background: rgba(232, 163, 61, 0.10); }
   .shortlist-row { grid-template-columns: 38px minmax(0, 1fr) auto; }
   .shortlist-row .alloc { grid-column: 2 / -1; justify-items: start; }
 }
+
+/* Version 5: scenario band in the shortlist and the detail drawer. */
+.shortlist-row .band { display: block; font-family: var(--font-num); font-size: 11px; }
+.band-bar { position: relative; height: 8px; margin: 12px 0 8px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); }
+.band-bar .band-range { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: linear-gradient(90deg, var(--negative), var(--accent), var(--positive)); opacity: 0.55; }
+.band-bar .band-base { position: absolute; top: -3px; width: 3px; height: 14px; margin-left: -1px; border-radius: 2px; background: var(--ink); }

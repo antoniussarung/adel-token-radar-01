@@ -254,6 +254,22 @@
   // shortlist ranks by priority, where the next dollar and hour go, at most two protocols
   // per category so one hot category cannot swallow the plan. Shares are the model's and
   // never change; the budget is the reader's, and the dollars follow it live.
+  // Version 5: the scenario band and the tier trigger, in words. The band re-scores the
+  // row with seven-day growth shifted by the model's scenario shift each way; the trigger
+  // is the growth that would move it to the next tier (or, for tier S, slip it back to A).
+  function bandText(row) {
+    return 'bear ' + fmtUsd(row.scenario_bear_usd) + ' · base ' + fmtUsd(row.implied_value_usd) + ' · bull ' + fmtUsd(row.scenario_bull_usd);
+  }
+  function triggerText(row) {
+    if (!row.next_tier) return 'Tier S: stays there while seven-day growth holds above ' + fmtPct(row.trigger_growth_7d_pct) + '; below that it slips back to A.';
+    return row.readiness_gap + ' readiness point' + (row.readiness_gap === 1 ? '' : 's') + ' from tier ' + row.next_tier + ': seven-day growth of ' + fmtPct(row.trigger_growth_7d_pct) + ' would close the gap on growth alone.';
+  }
+  function diversificationText() {
+    var d = DATA.shortlist_diversification;
+    if (!d) return '';
+    return ' Spread across ' + d.categories + ' categories and ' + d.chains + ' chains; the largest category (' + (d.largest_category || 'none') + ') holds ' + d.largest_category_share_pct + '% of the money.';
+  }
+
   function shortlistPanel() {
     var list = DATA.shortlist || [];
     if (!list.length) return null;
@@ -270,7 +286,7 @@
     return el('section', { class: 'panel shortlist' },
       el('div', { class: 'insights-head' },
         el('h2', { text: 'Farm shortlist: where the next dollar goes' }),
-        el('span', { class: 'sub', text: 'Highest priority first, at most two per category. Priority blends readiness, confidence and log-scaled implied value, minus risk flags. Select a row for its farm plan.' })
+        el('span', { class: 'sub', text: 'Highest priority first, at most two per category. Priority blends readiness, confidence and log-scaled implied value, minus risk flags. Each protocol owns one weekday for its qualifying action, so the week never asks for more than two actions in a day.' + diversificationText() + ' Select a row for its farm plan.' })
       ),
       el('div', { class: 'shortlist-budget' },
         el('label', { for: 'budget', text: 'Budget (USD)' }), budget,
@@ -286,7 +302,8 @@
           el('span', { class: 'rank-badge' + (i < 3 ? ' top' : ''), text: String(i + 1) }),
           el('span', { class: 'name' },
             el('b', { text: r.name }),
-            el('span', { class: 'sub', text: (r.category || 'Other') + ' · ' + (r.drivers || []).join('; ') + ((r.flags || []).length ? ' (' + r.flags.join(', ') + ')' : '') })
+            el('span', { class: 'sub', text: (r.category || 'Other') + ' · ' + (r.drivers || []).join('; ') + ((r.flags || []).length ? ' (' + r.flags.join(', ') + ')' : '') }),
+            el('span', { class: 'sub band', text: 'band: bear ' + fmtUsd(r.scenario_bear_usd) + ' · bull ' + fmtUsd(r.scenario_bull_usd) + ' (growth ' + (DATA.scenario_shift_pct || 30) + ' points each way)' })
           ),
           el('span', { class: 'num' },
             el('span', { class: 'tier-badge tier-' + (r.tier || 'C').toLowerCase(), text: r.tier || 'C' }), ' ',
@@ -296,7 +313,7 @@
           el('span', { class: 'alloc' },
             el('span', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.round(r.allocation_pct * 4) + '%' })),
             el('b', { class: 'num alloc-usd', 'data-pct': String(r.allocation_pct), text: fmtUsd(Math.round((r.allocation_pct / 100) * state.budget)) }),
-            el('span', { class: 'sub', text: r.allocation_pct + '% · ' + r.weekly_minutes + ' min/week' })
+            el('span', { class: 'sub', text: r.allocation_pct + '% · ' + (r.action_day || 'Monday') + ' · ' + r.weekly_minutes + ' min/week' })
           )
         );
       }))
@@ -305,13 +322,14 @@
 
   /** Download the shortlist with the reader's budget applied, no network. */
   function exportShortlist() {
-    var head = ['shortlist_rank', 'slug', 'name', 'category', 'tier', 'readiness', 'confidence', 'priority', 'allocation_pct', 'capital_usd', 'weekly_minutes', 'drivers', 'flags'];
+    var head = ['shortlist_rank', 'slug', 'name', 'category', 'chains', 'tier', 'readiness', 'confidence', 'priority', 'allocation_pct', 'capital_usd', 'action_day', 'weekly_minutes', 'scenario_bear_usd', 'scenario_bull_usd', 'drivers', 'flags'];
     var lines = [head.join(',')];
     (DATA.shortlist || []).forEach(function (r, i) {
       lines.push([
-        csvCell(i + 1), csvCell(r.slug), csvCell(r.name), csvCell(r.category), csvCell(r.tier),
+        csvCell(i + 1), csvCell(r.slug), csvCell(r.name), csvCell(r.category), csvCell((r.chains || []).join(';')), csvCell(r.tier),
         csvCell(r.readiness), csvCell(r.confidence), csvCell(r.priority), csvCell(r.allocation_pct),
-        csvCell(Math.round((r.allocation_pct / 100) * state.budget)), csvCell(r.weekly_minutes),
+        csvCell(Math.round((r.allocation_pct / 100) * state.budget)), csvCell(r.action_day), csvCell(r.weekly_minutes),
+        csvCell(r.scenario_bear_usd), csvCell(r.scenario_bull_usd),
         csvCell((r.drivers || []).join('; ')), csvCell((r.flags || []).join(';'))
       ].join(','));
     });
@@ -370,7 +388,7 @@
   /** Download the board as it is shown (current filters and sort) as a CSV file, no network. */
   function exportCsv() {
     var list = state.tab === 'pre-token' ? sortedRows(rows()) : DATA.live.slice();
-    var head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'implied_value_usd', 'readiness', 'tier', 'flags', 'confidence', 'drivers', 'priority', 'stability_multiplier', 'category_heat_multiplier'];
+    var head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'implied_value_usd', 'scenario_bear_usd', 'scenario_bull_usd', 'readiness', 'tier', 'next_tier', 'readiness_gap', 'trigger_growth_7d_pct', 'flags', 'confidence', 'drivers', 'priority', 'stability_multiplier', 'category_heat_multiplier'];
     var lines = [head.join(',')];
     list.forEach(function (r, i) {
       var growthMult = 1;
@@ -397,8 +415,13 @@
         csvCell(r.tvl_usd),
         csvCell(r.change_7d),
         csvCell(state.tab === 'pre-token' ? r.implied_value_usd : r.mcap_usd),
+        csvCell(state.tab === 'pre-token' ? r.scenario_bear_usd : ''),
+        csvCell(state.tab === 'pre-token' ? r.scenario_bull_usd : ''),
         csvCell(readiness),
         csvCell(state.tab === 'pre-token' ? r.tier : ''),
+        csvCell(state.tab === 'pre-token' ? r.next_tier : ''),
+        csvCell(state.tab === 'pre-token' ? r.readiness_gap : ''),
+        csvCell(state.tab === 'pre-token' ? r.trigger_growth_7d_pct : ''),
         csvCell(state.tab === 'pre-token' ? (r.flags || []).join(';') : ''),
         csvCell(state.tab === 'pre-token' ? r.confidence : ''),
         csvCell(state.tab === 'pre-token' ? (r.drivers || []).join('; ') : ''),
@@ -518,7 +541,7 @@
         el('b', { text: 'implied' }),
         ' = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + min(chains - 1, ' + m.chain_bonus_max + ') x ' + m.chain_bonus + ') x stability x category heat )'
       ),
-      el('p', { class: 'sub', text: 'Growth moves the value most: a protocol doubling in a week is worth far more than one shrinking. Age is an "overdue" signal, capped so a very old protocol does not dominate. Each extra chain adds a small boost, because a multi-chain protocol has more users and more surface for a launch. Category heat looks sideways at the universe: the median seven-day change of the whole category nudges the value by at most ten per cent, because launches cluster where money is already moving. Readiness becomes a conviction tier, S for the launch window down to C for background noise, and risk flags name the catch in plain words: speculative, shrinking, overdue. Every row also carries a confidence score, how complete and deep the snapshot record behind its rank is, and its top ranking drivers in plain words, so a rank can be questioned instead of merely read. The category strip above the board shows where the launch window is clustering: each category with its protocol count, median seven-day change, heat and strongest protocol. The early radar is every pre-token protocol below the watchlist floor, picked by implied value, and the live-token protocols are set aside with their market caps shown. Above the board, the farm shortlist answers where the next dollar goes: a priority score (readiness 55%, confidence 20%, log-scaled implied value 25%, minus risk flags) picks eight protocols, at most two per category, with allocation shares proportional to priority — change the budget and the dollars follow, the shares are the model\'s.' })
+      el('p', { class: 'sub', text: 'Growth moves the value most: a protocol doubling in a week is worth far more than one shrinking. Age is an "overdue" signal, capped so a very old protocol does not dominate. Each extra chain adds a small boost, because a multi-chain protocol has more users and more surface for a launch. Category heat looks sideways at the universe: the median seven-day change of the whole category nudges the value by at most ten per cent, because launches cluster where money is already moving. Readiness becomes a conviction tier, S for the launch window down to C for background noise, and risk flags name the catch in plain words: speculative, shrinking, overdue. Every row also carries a confidence score, how complete and deep the snapshot record behind its rank is, and its top ranking drivers in plain words, so a rank can be questioned instead of merely read. The category strip above the board shows where the launch window is clustering: each category with its protocol count, median seven-day change, heat and strongest protocol. The early radar is every pre-token protocol below the watchlist floor, picked by implied value, and the live-token protocols are set aside with their market caps shown. Above the board, the farm shortlist answers where the next dollar goes: a priority score (readiness 55%, confidence 20%, log-scaled implied value 25%, minus risk flags) picks eight protocols, at most two per category, with allocation shares proportional to priority — change the budget and the dollars follow, the shares are the model\'s. Version 5 states the estimate\'s own width: every row carries a scenario band (the same function with seven-day growth shifted 30 points down, as recorded, and 30 points up) and a trigger, the readiness gap to the next tier and the growth that would close it on growth alone, so next week\'s watchlist is a set of numbers, not a feeling. The shortlist becomes a week: each protocol owns one weekday for its qualifying action, and a diversification line states how many categories and chains the money really spreads across and what share the largest category holds.' })
     );
   }
 
@@ -571,6 +594,19 @@
       el('h3', { text: 'Why it ranks here' }),
       el('ul', { class: 'drivers' }, (row.drivers || []).map(function (d) { return el('li', { text: d }); })),
       el('p', { class: 'sub', text: 'Confidence ' + row.confidence + '/100 grades the evidence behind this rank (a complete record, a deep book, several chains), never the protocol itself.' })
+    ));
+    drawer.appendChild(el('section', { class: 'drawer-section' },
+      el('h3', { text: 'Scenario band and trigger' }),
+      el('div', { class: 'equation' },
+        el('div', null, el('span', { text: 'Bear (growth -' + (DATA.scenario_shift_pct || 30) + ' pts)' }), el('b', { class: 'num', text: fmtUsd(row.scenario_bear_usd) })),
+        el('div', null, el('span', { text: 'Base (as recorded)' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) })),
+        el('div', null, el('span', { text: 'Bull (growth +' + (DATA.scenario_shift_pct || 30) + ' pts)' }), el('b', { class: 'num', text: fmtUsd(row.scenario_bull_usd) }))
+      ),
+      el('div', { class: 'band-bar', 'aria-hidden': 'true' },
+        el('i', { class: 'band-range', style: 'left:0%;width:100%' }),
+        el('i', { class: 'band-base', style: 'left:' + (row.scenario_bull_usd > row.scenario_bear_usd ? Math.round(((row.implied_value_usd - row.scenario_bear_usd) / (row.scenario_bull_usd - row.scenario_bear_usd)) * 100) : 50) + '%' })
+      ),
+      el('p', { class: 'sub', text: 'The band is the same function with only seven-day growth shifted: a wide band is a momentum rank, a narrow one is earned on book depth and age. ' + triggerText(row) })
     ));
     drawer.appendChild(el('section', { class: 'drawer-section' },
       el('h3', { text: 'Farm plan' }),
