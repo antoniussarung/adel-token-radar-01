@@ -58,7 +58,7 @@ if (topArg !== '') {
   const byReadiness = [...board].sort((a, b) => b.model.readiness - a.model.readiness || b.implied_value_usd - a.implied_value_usd);
   process.stdout.write(`adel radar: top ${n} by readiness (0-100)\n`);
   for (const r of byReadiness.slice(0, n)) {
-    process.stdout.write(`  ${String(r.model.readiness).padStart(3)}  [${r.model.tier}] ${r.name} (${r.slug}) — implied ${r.implied_value_usd.toLocaleString('en-US')}, confidence ${r.model.confidence}, priority ${r.model.priority}: ${r.model.drivers.join('; ')}${r.model.flags.length ? ` (${r.model.flags.join(', ')})` : ''}\n`);
+    process.stdout.write(`  ${String(r.model.readiness).padStart(3)}  [${r.model.tier}] ${r.name} (${r.slug}) — implied ${r.implied_value_usd.toLocaleString('en-US')} (bear ${r.model.scenario_bear_usd.toLocaleString('en-US')}, bull ${r.model.scenario_bull_usd.toLocaleString('en-US')}), confidence ${r.model.confidence}, priority ${r.model.priority}: ${r.model.drivers.join('; ')}${r.model.flags.length ? ` (${r.model.flags.join(', ')})` : ''}\n`);
   }
 }
 
@@ -68,11 +68,29 @@ if (topArg !== '') {
 const shortlistArg = arg('shortlist', '');
 if (process.argv.some((a) => a === '--shortlist' || a.startsWith('--shortlist='))) {
   const budget = Math.max(0, Number.parseFloat(shortlistArg) || radar.shortlist_budget_example);
-  process.stdout.write(`adel radar: farm shortlist on a $${budget.toLocaleString('en-US')} budget (about ${radar.shortlist_weekly_minutes} minutes a week)\n`);
+  const spread = radar.shortlist_diversification;
+  process.stdout.write(`adel radar: farm shortlist on a $${budget.toLocaleString('en-US')} budget (about ${radar.shortlist_weekly_minutes} minutes a week, ${spread.categories} categories, ${spread.chains} chains, largest category ${spread.largest_category ?? 'none'} at ${spread.largest_category_share_pct}%)\n`);
   radar.shortlist.forEach((r, i) => {
     const dollars = Math.round((r.allocation_pct / 100) * budget);
-    process.stdout.write(`  ${i + 1}. [${r.tier}] ${r.name} (${r.slug}) — priority ${r.priority}, ${r.allocation_pct}% = $${dollars.toLocaleString('en-US')}, ${r.weekly_minutes} min/week: ${r.drivers.join('; ')}${r.flags.length ? ` (${r.flags.join(', ')})` : ''}\n`);
+    process.stdout.write(`  ${i + 1}. [${r.tier}] ${r.name} (${r.slug}) — priority ${r.priority}, ${r.allocation_pct}% = $${dollars.toLocaleString('en-US')}, ${r.action_day} ${r.weekly_minutes} min/week, band ${r.scenario_bear_usd.toLocaleString('en-US')}..${r.scenario_bull_usd.toLocaleString('en-US')}: ${r.drivers.join('; ')}${r.flags.length ? ` (${r.flags.join(', ')})` : ''}\n`);
   });
+}
+
+// --watch [n] prints the n protocols closest to their next conviction tier, with the
+// seven-day growth that would promote each one: next week's watchlist as numbers.
+// Tier S rows are excluded (their trigger is a slip-back line, shown in the dashboard).
+if (process.argv.some((a) => a === '--watch' || a.startsWith('--watch='))) {
+  const n = Math.max(1, Math.min(50, Number.parseInt(arg('watch', ''), 10) || 10));
+  const near = board
+    .filter((r) => r.model.next_tier !== null)
+    .sort((a, b) => a.model.readiness_gap - b.model.readiness_gap || b.model.priority - a.model.priority)
+    .slice(0, n);
+  process.stdout.write(`adel radar: watchlist — closest to the next tier\n`);
+  for (const r of near) {
+    process.stdout.write(
+      `  [${r.model.tier}->${r.model.next_tier}] ${r.name} (${r.slug}) — readiness ${r.model.readiness}, gap ${r.model.readiness_gap}, promotes at seven-day growth ${r.model.trigger_growth_7d_pct}% (now ${r.change_7d ?? 'n/a'}%), priority ${r.model.priority}, band ${r.model.scenario_bear_usd.toLocaleString('en-US')}..${r.model.scenario_bull_usd.toLocaleString('en-US')}\n`,
+    );
+  }
 }
 
 mkdirSync(out, { recursive: true });
