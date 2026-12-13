@@ -41,6 +41,18 @@
 // minutes its farm plan asks for. The dashboard lets the reader change the budget and the
 // allocations follow; the shares never change, because they are the model's, not the wallet's.
 //
+// Version 5 makes the estimate honest about its own width and turns the shortlist into a
+// week a farmer can actually run. Every row carries a scenario band: the same function
+// re-scored with seven-day growth shifted down 30 points (bear), as recorded (base) and up
+// 30 points (bull), so a rank built on one hot week shows a wide band and a rank built on a
+// deep book shows a narrow one. Every row also states its trigger: the readiness gap to the
+// next conviction tier and the seven-day growth that would close it on growth alone (or, for
+// tier S, the growth below which it would slip back to A) — what to watch next week, in a
+// number. The shortlist gains a weekly action calendar (one qualifying action per protocol,
+// spread Monday to Sunday so no day asks for more than two) and a diversification summary
+// (distinct categories and chains, the largest category's share), because eight positions
+// that are secretly one bet are not a plan.
+//
 // Why these weights: growth is the strongest signal a token is near, so it moves the value most
 // (a protocol doubling in a week is worth far more than one shrinking); age is an "overdue" signal,
 // capped so a very old protocol does not dominate; and a protocol deployed on several chains has
@@ -100,7 +112,13 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'adel-radar-4';
+export const MODEL_VERSION = 'adel-radar-5';
+
+/** How far seven-day growth shifts, in points, for the bear and bull scenarios. */
+export const SCENARIO_SHIFT_PCT = 30;
+
+/** The weekdays the shortlist's weekly actions are spread across, in order. */
+export const ACTION_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
 /** How many protocols the farm shortlist carries, and the example budget its dollars use. */
 export const SHORTLIST_ROWS = 8;
@@ -149,6 +167,11 @@ export interface BoardRow {
     confidence: number;
     drivers: string[];
     priority: number;
+    scenario_bear_usd: number;
+    scenario_bull_usd: number;
+    next_tier: string | null;
+    readiness_gap: number;
+    trigger_growth_7d_pct: number;
     age_days: number | null;
   };
   farm_steps: string[];
@@ -178,6 +201,11 @@ export interface RadarRow {
   confidence: number;
   drivers: string[];
   priority: number;
+  scenario_bear_usd: number;
+  scenario_bull_usd: number;
+  next_tier: string | null;
+  readiness_gap: number;
+  trigger_growth_7d_pct: number;
 }
 
 /** One farm-shortlist row: a protocol, its allocation share, and what that share costs. */
@@ -192,8 +220,20 @@ export interface ShortlistRow {
   allocation_pct: number;
   capital_example_usd: number;
   weekly_minutes: number;
+  action_day: string;
+  chains: string[];
+  scenario_bear_usd: number;
+  scenario_bull_usd: number;
   drivers: string[];
   flags: string[];
+}
+
+/** How spread the shortlist really is: distinct bets, and the biggest single-category share. */
+export interface ShortlistDiversification {
+  categories: number;
+  chains: number;
+  largest_category: string | null;
+  largest_category_share_pct: number;
 }
 
 /** One category's summary: where the launch window is clustering. */
@@ -235,6 +275,8 @@ export interface RadarData {
   shortlist: ShortlistRow[];
   shortlist_budget_example: number;
   shortlist_weekly_minutes: number;
+  shortlist_diversification: ShortlistDiversification;
+  scenario_shift_pct: number;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -412,6 +454,84 @@ export function priorityOf(readiness: number, confidence: number, implied: numbe
 }
 
 /**
+ * The scenario band around one implied value: the same function re-scored with seven-day
+ * growth shifted by SCENARIO_SHIFT_PCT points each way, everything else held. Bear and bull
+ * are not forecasts; they price how much of the rank is one week's weather. A protocol whose
+ * band is narrow earned its place on book depth and age; a wide band is a momentum rank, and
+ * the farmer should size it like one. Base is the board's implied value itself, unchanged.
+ */
+export function scenarioBand(
+  p: SnapshotProtocol,
+  asOf: string,
+  model: ModelConstants,
+  heatMult: number,
+): { bear: number; bull: number } {
+  const growth = finite(p.change_7d, 0);
+  const bear = impliedValue({ ...p, change_7d: growth - SCENARIO_SHIFT_PCT }, asOf, model, heatMult).implied;
+  const bull = impliedValue({ ...p, change_7d: growth + SCENARIO_SHIFT_PCT }, asOf, model, heatMult).implied;
+  return { bear, bull };
+}
+
+/**
+ * The trigger: what next week would have to show for this row to change conviction tier.
+ * Readiness is linear in the growth multiplier (growth carries 40% of it, rescaled over
+ * 0.36..2.6), so the growth that closes a readiness gap on growth alone is exact arithmetic,
+ * not a guess: each readiness point needs 2.24 / (100 x 0.4) of growth multiplier, and each
+ * point of seven-day growth moves that multiplier by growth_weight / 100. For tier S there
+ * is no next tier, so the trigger flips: the growth below which the row would slip to A.
+ * The answer is clamped to the model's growth window, because a trigger outside it can
+ * never fire and saying so is more honest than printing an unreachable number.
+ */
+export function tierTrigger(
+  readiness: number,
+  growthPct: number,
+  model: ModelConstants,
+): { nextTier: string | null; gap: number; triggerGrowthPct: number } {
+  const thresholds: { tier: string; at: number }[] = [
+    { tier: 'B', at: 38 },
+    { tier: 'A', at: 50 },
+    { tier: 'S', at: 60 },
+  ];
+  const perPoint = ((2.6 - 0.36) / (100 * 0.4)) * (100 / model.growth_weight);
+  const next = thresholds.find((t) => readiness < t.at);
+  const clamp = (n: number): number => Math.round(Math.min(model.growth_cap, Math.max(model.growth_floor, n)) * 10) / 10;
+  if (next === undefined) {
+    return { nextTier: null, gap: 0, triggerGrowthPct: clamp(growthPct - (readiness - 59) * perPoint) };
+  }
+  const gap = next.at - readiness;
+  return { nextTier: next.tier, gap, triggerGrowthPct: clamp(growthPct + gap * perPoint) };
+}
+
+/**
+ * How diversified a shortlist is, in the units a farmer feels: how many categories and
+ * chains the eight positions really spread across, and what share of the money sits in the
+ * single largest category. Two-per-category already caps the count; this states the money.
+ */
+export function shortlistDiversification(shortlist: ShortlistRow[]): ShortlistDiversification {
+  const byCategory = new Map<string, number>();
+  const chains = new Set<string>();
+  for (const row of shortlist) {
+    const key = row.category ?? 'Other';
+    byCategory.set(key, (byCategory.get(key) ?? 0) + row.allocation_pct);
+    for (const chain of row.chains) chains.add(chain);
+  }
+  let largest: string | null = null;
+  let largestShare = 0;
+  for (const [category, share] of byCategory) {
+    if (share > largestShare) {
+      largest = category;
+      largestShare = share;
+    }
+  }
+  return {
+    categories: byCategory.size,
+    chains: chains.size,
+    largest_category: largest,
+    largest_category_share_pct: Math.round(largestShare * 10) / 10,
+  };
+}
+
+/**
  * The farm shortlist: the highest-priority protocols, at most two per category so one hot
  * category cannot swallow the whole plan, with allocation shares proportional to priority.
  * Shares are rounded to a tenth of a per cent and the largest absorbs the rounding, so they
@@ -446,6 +566,12 @@ export function farmShortlist(board: BoardRow[]): ShortlistRow[] {
     allocation_pct: shares[i]!,
     capital_example_usd: Math.round((shares[i]! / 100) * SHORTLIST_BUDGET_EXAMPLE),
     weekly_minutes: 10,
+    // One qualifying action a week per protocol, spread across the week in priority order:
+    // the first protocol owns Monday, and with eight rows only Monday ever asks for two.
+    action_day: ACTION_DAYS[i % ACTION_DAYS.length]!,
+    chains: r.chains,
+    scenario_bear_usd: r.model.scenario_bear_usd,
+    scenario_bull_usd: r.model.scenario_bull_usd,
     drivers: r.model.drivers,
     flags: r.model.flags,
   }));
@@ -528,7 +654,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     const readiness = readinessScore(growthMult, maturityMult, chainMult, stabilityMult);
     const flags = flagsOf(p, age);
     const confidence = confidenceOf(p, age);
-    return { p, implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, readiness, tier: tierOf(readiness), flags, confidence, drivers: driversOf(p, age, heatMult), priority: priorityOf(readiness, confidence, implied, flags), age };
+    const band = scenarioBand(p, snapshot.as_of, model, heatMult);
+    const trigger = tierTrigger(readiness, growthPct, model);
+    return { p, implied, growthPct, growthMult, maturityMult, chainMult, stabilityMult, heatMult, readiness, tier: tierOf(readiness), flags, confidence, drivers: driversOf(p, age, heatMult), priority: priorityOf(readiness, confidence, implied, flags), band, trigger, age };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -560,6 +688,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       confidence: s.confidence,
       drivers: s.drivers,
       priority: s.priority,
+      scenario_bear_usd: s.band.bear,
+      scenario_bull_usd: s.band.bull,
+      next_tier: s.trigger.nextTier,
+      readiness_gap: s.trigger.gap,
+      trigger_growth_7d_pct: s.trigger.triggerGrowthPct,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -724,6 +857,11 @@ export function radarRow(row: BoardRow): RadarRow {
     confidence: row.model.confidence,
     drivers: row.model.drivers,
     priority: row.model.priority,
+    scenario_bear_usd: row.model.scenario_bear_usd,
+    scenario_bull_usd: row.model.scenario_bull_usd,
+    next_tier: row.model.next_tier,
+    readiness_gap: row.model.readiness_gap,
+    trigger_growth_7d_pct: row.model.trigger_growth_7d_pct,
   };
 }
 
@@ -732,6 +870,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
+  const shortlist = farmShortlist(board);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -751,9 +890,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       B: board.filter((r) => r.model.tier === 'B').length,
       C: board.filter((r) => r.model.tier === 'C').length,
     },
-    shortlist: farmShortlist(board),
+    shortlist,
     shortlist_budget_example: SHORTLIST_BUDGET_EXAMPLE,
-    shortlist_weekly_minutes: farmShortlist(board).reduce((sum, r) => sum + r.weekly_minutes, 0),
+    shortlist_weekly_minutes: shortlist.reduce((sum, r) => sum + r.weekly_minutes, 0),
+    shortlist_diversification: shortlistDiversification(shortlist),
+    scenario_shift_pct: SCENARIO_SHIFT_PCT,
   };
   return { board, radar };
 }
